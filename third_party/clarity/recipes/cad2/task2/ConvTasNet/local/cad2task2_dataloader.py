@@ -116,6 +116,7 @@ class RebalanceMusicDataset(data.Dataset):
 
         self.target = target
 
+        self.regularizer = regularizer
         self.samples_per_track = samples_per_track
         self.segment_length = segment_length
         self.random_segments = random_segments
