@@ -5,7 +5,7 @@ from .cad2task2_dataloader import (
     augment_gain,
 )
 from .tasnet import ConvTasNetStereo, overlap_and_add
-from rhythm_regularize import(
+from .rhythm_regularize import(
     RhythmRegularizer,
     RhythmMap
 )
