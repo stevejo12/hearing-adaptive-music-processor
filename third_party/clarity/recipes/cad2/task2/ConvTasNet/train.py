@@ -15,6 +15,8 @@ from local import (
     RebalanceMusicDataset,
     augment_channelswap,
     augment_gain,
+    RhythmMap,
+    RhythmRegularizer
 )
 from pytorch_lightning.callbacks import EarlyStopping, ModelCheckpoint
 from torch.optim.lr_scheduler import ReduceLROnPlateau
@@ -45,12 +47,19 @@ parser.add_argument(
 def main(conf):
     source_augmentations = Compose([augment_gain, augment_channelswap])
 
+    regularizer = RhythmRegularizer(
+            target_bpm=conf.get("rhythm", {}).get("target_bpm", 120.0),
+            min_rate=conf.get("rhythm", {}).get("min_rate", 0.5),
+            max_rate=conf.get("rhythm", {}).get("max_rate", 2.0),
+        )
+
     dataset_kwargs = {
         "root_path": Path(conf["data"]["root_path"]),
         "sample_rate": conf["data"]["sample_rate"],
         "target": conf["data"]["target"],
+        "regularizer": regularizer,
     }
-
+    
     train_set = RebalanceMusicDataset(
         split="train",
         music_tracks_file=f"{conf['data']['music_tracks_file']}/music.train.json",

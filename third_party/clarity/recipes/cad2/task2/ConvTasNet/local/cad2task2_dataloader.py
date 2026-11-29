@@ -1,3 +1,4 @@
+
 from __future__ import annotations
 
 import json
@@ -8,7 +9,15 @@ import numpy as np
 import soundfile as sf
 import torch
 from torch.utils import data
+from rhythm_regularize import RhythmRegularizer, RhythmMap
 
+def _match_time_length(tensor: torch.Tensor, target_len: int) -> torch.Tensor:
+    curr_len = tensor.shape[-1]
+    if curr_len > target_len:
+        return tensor[..., :target_len]
+    if curr_len < target_len:
+        return torch.nn.functional.pad(tensor, (0, target_len - curr_len))
+    return tensor
 
 class Compose:
     """Composes several augmentation transforms.
@@ -82,6 +91,7 @@ class RebalanceMusicDataset(data.Dataset):
         split: str = "train",
         source_augmentations=lambda audio: audio,
         sample_rate: int = 44100,
+        regularizer: RhythmRegularizer | None = None
     ):
         self.instruments = [
             "Bassoon",
@@ -267,12 +277,41 @@ class RebalanceMusicDataset(data.Dataset):
 
         # prepare mixture
         audio_mix = torch.stack(list(audio_sources.values())).sum(0)
+        if self.regularizer is not None:
+            reg_mix, mix_map = self.regularizer.regularize(
+                audio_mix, sample_rate=self.sample_rate
+            )
+            reg_target, _ = self.regularizer.regularize(
+                audio_sources["target"],
+                sample_rate=self.sample_rate,
+                rhythm_map=mix_map,
+            )
+            reg_accomp, _ = self.regularizer.regularize(
+                audio_sources["accompaniment"],
+                sample_rate=self.sample_rate,
+                rhythm_map=mix_map,
+            )
 
-        audio_sources = torch.stack(
-            [audio_sources["target"], audio_sources["accompaniment"]],
-            dim=0,
-        )
+            target_samples = reg_mix.shape[-1]
+            reg_target = _match_time_length(reg_target, target_samples)
+            reg_accomp = _match_time_length(reg_accomp, target_samples)
+
+            audio_mix = reg_mix
+            audio_sources = torch.stack([reg_target, reg_accomp], dim=0)
+        else:
+            audio_sources = torch.stack(
+                [audio_sources["target"], audio_sources["accompaniment"]],
+                dim=0,
+            )
+
         return audio_mix, audio_sources
+        #Original Clarity:
+#         audio_sources = torch.stack(
+#             [audio_sources["target"], audio_sources["accompaniment"]],
+#             dim=0,
+#         )
+# ##Actually this loader might be a better place to call the rhythm standardization so that everything that loads the data automatically uses it.
+#         return audio_mix, audio_sources
 
     def get_infos(self):
         """Get dataset infos (for publishing models).

@@ -26,6 +26,7 @@ from recipes.cad2.task2.baseline.evaluate import (
     remix_stems,
 )
 from recipes.cad2.task2.ConvTasNet.local.tasnet import ConvTasNetStereo
+from recipes.cad2.task2.ConvTasNet.local.rhythm_regularize import RhythmMap, RhythmRegularizer
 
 logger = logging.getLogger(__name__)
 
@@ -125,6 +126,7 @@ def separate_sources(
 
 # pylint: disable=unused-argument
 def decompose_signal(
+#This file will also need to have the Rhythm standardization and de-standardization (via map). This is the function that gets loaded by the web app
     model: dict[str, ConvTasNetStereo],
     signal: ndarray,
     signal_sample_rate: int,
@@ -132,6 +134,7 @@ def decompose_signal(
     sources_list: dict,
     listener: Listener,
     add_residual: float = 0.0,
+    regularizer: RhythmRegularizer | None = None,
 ) -> dict[str, ndarray]:
     """
     Decompose the signal into the estimated sources.
@@ -153,21 +156,42 @@ def decompose_signal(
     Returns:
         dict: Dictionary of estimated sources.
     """
+    was_numpy = isinstance(signal, np.ndarray)
+    signal_tensor = torch.as_tensor(signal, dtype=torch.float32, device=device)
+
+    reg = regularizer if regularizer is not None else RhythmRegularizer(target_bpm=120.0)
+    reg_signal, rhythm_map = reg.regularize(signal_tensor, sample_rate=signal_sample_rate)
+        # This is where the Rhythm Standardization should go. it should transfform the signal because in a test env you don't have a handy breakdown of each source. 
+    
     out_sources = {}
     for source in sources_list:
         est_sources = separate_sources(
             model=model[sources_list[source]],
-            mix=signal,
+            mix=reg_signal,
             sample_rate=signal_sample_rate,
             number_sources=2,
             device=device,
         )
-        target, accompaniment = est_sources.squeeze(0).cpu().detach().numpy()
+        target, accompaniment = est_sources.squeeze(0)#.cpu().detach().numpy()
 
         if add_residual > 0.0:
             target += accompaniment * add_residual
 
-        out_sources[source] = target.T
+        #This is where Rhythm unstandardizaton should go. Each target should be unmapped according to the mapping determined on the input signal. 
+        unreg_target = reg.unregularize(target, rhythm_map=rhythm_map, sample_rate=signal_sample_rate)
+        # Match original length if minor crossfade/rounding offset occurred
+        orig_len = signal_tensor.shape[-1]
+        if unreg_target.shape[-1] > orig_len:
+            unreg_target = unreg_target[..., :orig_len]
+        elif unreg_target.shape[-1] < orig_len:
+            unreg_target = torch.nn.functional.pad(unreg_target, (0, orig_len - unreg_target.shape[-1]))
+
+        # `target` has shape (channels, time); `.T` yields (time, channels) matching your original code
+        out_np = unreg_target.detach().cpu().numpy().T
+        out_sources[source] = out_np if was_numpy else unreg_target.transpose(-1, -2)
+        
+        #Original Clarity:
+        # out_sources[source] = target.T
     return out_sources
 
 
@@ -347,7 +371,6 @@ def enhance(config: DictConfig) -> None:
             int(start * mix_sample_rate) : int(end * mix_sample_rate),
             :,
         ]
-
         # Estimate the isolated sources
         stems: dict[str, ndarray] = decompose_signal(
             model=separation_models,
@@ -358,7 +381,6 @@ def enhance(config: DictConfig) -> None:
             listener=listener,
             add_residual=config.separator.add_residual,
         )
-
         # Apply gains to sources
         gain_scene = check_repeated_source(gains[scene["gain"]], source_list)
         stems = apply_gains(stems, config.input_sample_rate, gain_scene)

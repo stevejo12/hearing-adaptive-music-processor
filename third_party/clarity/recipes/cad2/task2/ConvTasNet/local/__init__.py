@@ -5,6 +5,10 @@ from .cad2task2_dataloader import (
     augment_gain,
 )
 from .tasnet import ConvTasNetStereo, overlap_and_add
+from rhythm_regularize import(
+    RhythmRegularizer,
+    RhythmMap
+)
 
 __all__ = [
     "ConvTasNetStereo",
@@ -13,4 +17,6 @@ __all__ = [
     "Compose",
     "augment_gain",
     "augment_channelswap",
+    "RhythmRegularizer",
+    "RhythmMap"
 ]
