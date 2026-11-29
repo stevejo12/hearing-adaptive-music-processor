@@ -9,7 +9,7 @@ import numpy as np
 import soundfile as sf
 import torch
 from torch.utils import data
-from rhythm_regularize import RhythmRegularizer, RhythmMap
+from .rhythm_regularize import RhythmRegularizer, RhythmMap
 
 def _match_time_length(tensor: torch.Tensor, target_len: int) -> torch.Tensor:
     curr_len = tensor.shape[-1]
