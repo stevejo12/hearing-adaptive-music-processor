@@ -90,7 +90,7 @@ def main(conf):
     val_loader = DataLoader(
         val_set,
         shuffle=False,
-        batch_size=1 if conf["data"]["segment_length"] is None else conf["training"]["batch_size"],
+        batch_size=1,
         num_workers=conf["training"]["num_workers"],
         pin_memory=True,
         drop_last=False,
