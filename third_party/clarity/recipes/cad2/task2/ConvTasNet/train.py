@@ -44,6 +44,18 @@ parser.add_argument(
     help="Path to a .ckpt file to resume training from",
 )
 
+def pad_collate(batch):
+    max_len = max(item[0].shape[-1] for item in batch)
+    mixes, sources = [], []
+    for mix, src in batch:
+        pad_amt = max_len - mix.shape[-1]
+        if pad_amt > 0:
+            mix = torch.nn.functional.pad(mix, (0, pad_amt))
+            src = torch.nn.functional.pad(src, (0, pad_amt))
+        mixes.append(mix)
+        sources.append(src)
+    return torch.stack(mixes, dim=0), torch.stack(sources, dim=0)
+
 def main(conf):
     source_augmentations = Compose([augment_gain, augment_channelswap])
 
@@ -85,6 +97,7 @@ def main(conf):
         num_workers=conf["training"]["num_workers"],
         drop_last=True,
         pin_memory=True,
+        collate_fn=pad_collate
     )
 
     val_loader = DataLoader(
