@@ -99,7 +99,7 @@ class RhythmRegularizer(torch.nn.Module):
         out_device = audio.device if device else torch.device(device)
         mono = audio.detach().to(torch.float32).cpu()
         if mono.ndim > 1:
-            mono = mono.reshape(-1, mono.shape[-1].mean(dim=0))
+            mono = mono.reshape(-1, mono.shape[-1]).mean(dim=0)
         y_np = mono.numpy() #target 
         orig_duration = len(y_np) / float(sample_rate)
         bpm = float(self.target_bpm if target_bpm is None else target_bpm)
