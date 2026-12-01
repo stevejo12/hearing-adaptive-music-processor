@@ -89,37 +89,45 @@ class RhythmRegularizer(torch.nn.Module):
         self.hop_length = int(hop_length)
 
     def build_rhythm_map(
-            self,
-            audio: torch.Tensor,
-            sample_rate: int,
-            target_bpm: float,
-            device: torch.device | str | None=None
+        self,
+        audio: torch.Tensor,
+        sample_rate: int,
+        target_bpm: float | None = None,
+        device: torch.device | str | None = None,
     ) -> RhythmMap:
-        """Detact beats from Onset Signal Stregnth on 'audio' (..., time) and build a RhythmMap"""
-        out_device = audio.device if device else torch.device(device)
+        """Detect onsets from Onset Signal Strength on `audio` (..., time) and build a RhythmMap."""
+        out_device = torch.device(device) if device is not None else audio.device
         mono = audio.detach().to(torch.float32).cpu()
         if mono.ndim > 1:
             mono = mono.reshape(-1, mono.shape[-1]).mean(dim=0)
-        y_np = mono.numpy() #target 
+        y_np = np.ascontiguousarray(mono.numpy(), dtype=np.float32)
+
         orig_duration = len(y_np) / float(sample_rate)
         bpm = float(self.target_bpm if target_bpm is None else target_bpm)
         target_dt = 60.0 / bpm
 
         onset_env = librosa.onset.onset_strength(
-            y=y_np, sr=sample_rate, hop_length=self.hop_length
+            y=y_np,
+            sr=sample_rate,
+            hop_length=self.hop_length,
         )
-        _, beat_frames = librosa.beat.beat_track(
-            onset_envelope=onset_env, sr=sample_rate, hop_length=self.hop_length
+        onset_frames = librosa.onset.onset_detect(
+            onset_envelope=onset_env,
+            sr=sample_rate,
+            hop_length=self.hop_length,
+            units="frames",
         )
-        beat_times_np = librosa.frames_to_time(
-            beat_frames, sr=sample_rate, hop_length=self.hop_length
+        onset_times_np = librosa.frames_to_time(
+            onset_frames,
+            sr=sample_rate,
+            hop_length=self.hop_length,
         )
-        beat_times_np = np.unique(np.clip(beat_times_np, 0.0, orig_duration))
+        onset_times_np = np.unique(np.clip(onset_times_np, 0.0, orig_duration))
 
-        if len(beat_times_np) >= 2:
-            raw_anchors = np.concatenate(([0.0], beat_times_np, [orig_duration]))
+        if len(onset_times_np) >= 2:
+            raw_anchors = np.concatenate(([0.0], onset_times_np, [orig_duration]))
         else:
-            # Fallback if fewer than 2 beats are detected
+            # Fallback if fewer than 2 onsets are detected
             raw_anchors = np.array([0.0, orig_duration], dtype=np.float64)
 
         # Merge near-duplicate anchors (< 5 ms) to prevent zero-length intervals
@@ -130,20 +138,26 @@ class RhythmRegularizer(torch.nn.Module):
         orig_anchors_list[-1] = float(orig_duration)
         orig_anchors_np = np.asarray(orig_anchors_list, dtype=np.float64)
 
-        # Build regularized anchor times: beat intervals -> target_dt, edge tails -> original dt
+        # Build regularized anchor times: interior intervals -> target_dt, edge tails -> original dt
         reg_anchors_list = [0.0]
         stretch_list = []
-        first_beat = beat_times_np[0] if len(beat_times_np) > 0 else orig_duration
-        last_beat = beat_times_np[-1] if len(beat_times_np) > 0 else 0.0
+        first_onset = onset_times_np[0] if len(onset_times_np) > 0 else orig_duration
+        last_onset = onset_times_np[-1] if len(onset_times_np) > 0 else 0.0
 
         for k in range(len(orig_anchors_np) - 1):
             t0, t1 = orig_anchors_np[k], orig_anchors_np[k + 1]
             orig_dt = t1 - t0
-            is_beat_interval = (len(beat_times_np) >= 2) and (t0 >= first_beat - 1e-6) and (t1 <= last_beat + 1e-6)
-            desired_dt = target_dt if is_beat_interval else orig_dt
+            is_regularized_interval = (
+                len(onset_times_np) >= 2
+                and (t0 >= first_onset - 1e-6)
+                and (t1 <= last_onset + 1e-6)
+            )
+            desired_dt = target_dt if is_regularized_interval else orig_dt
 
             # pyrubberband `rate` > 1 compresses (shortens), < 1 stretches (lengthens)
-            pyrb_rate = float(np.clip(orig_dt / max(desired_dt, 1e-6), self.min_rate, self.max_rate))
+            pyrb_rate = float(
+                np.clip(orig_dt / max(desired_dt, 1e-6), self.min_rate, self.max_rate)
+            )
             actual_reg_dt = orig_dt / pyrb_rate
             stretch_factor = actual_reg_dt / max(orig_dt, 1e-6)
 
@@ -161,7 +175,7 @@ class RhythmRegularizer(torch.nn.Module):
             orig_anchors=torch.tensor(orig_anchors_np, dtype=torch.float64, device=out_device),
             reg_anchors=torch.tensor(reg_anchors_np, dtype=torch.float64, device=out_device),
             stretch_factors=torch.tensor(stretch_np, dtype=torch.float64, device=out_device),
-            beat_times=torch.tensor(beat_times_np, dtype=torch.float64, device=out_device),
+            beat_times=torch.tensor(onset_times_np, dtype=torch.float64, device=out_device),
         )
 
     def regularize(
