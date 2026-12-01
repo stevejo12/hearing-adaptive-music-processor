@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import hashlib
 
 import librosa
 import numpy as np
@@ -84,6 +85,7 @@ class RebalanceMusicDataset(data.Dataset):
         root_path: Path | str,
         music_tracks_file: Path | str,
         target: str,
+        cache_dir: Path,
         samples_per_track: int = 1,
         segment_length: float | None = 5.0,
         random_segments=False,
@@ -91,7 +93,7 @@ class RebalanceMusicDataset(data.Dataset):
         split: str = "train",
         source_augmentations=lambda audio: audio,
         sample_rate: int = 44100,
-        regularizer: RhythmRegularizer | None = None
+        regularizer: RhythmRegularizer | None = None,
     ):
         self.instruments = [
             "Bassoon",
@@ -117,6 +119,14 @@ class RebalanceMusicDataset(data.Dataset):
         self.target = target
 
         self.regularizer = regularizer
+        self.regularizer = regularizer
+        self.cache_dir = (
+            Path(cache_dir)
+            if cache_dir is not None
+            else self.root_path.parent / "rhyreg_cache"
+        )
+        if self.regularizer is not None:
+            self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.samples_per_track = samples_per_track
         self.segment_length = segment_length
         self.random_segments = random_segments
@@ -165,6 +175,46 @@ class RebalanceMusicDataset(data.Dataset):
     def __len__(self):
         return len(self.target_tracks) * self.samples_per_track
 
+    def _stem_cache_path(self, track_rel_path: str) -> Path:
+        reg = self.regularizer
+        key_str = "|".join([
+            track_rel_path,
+            str(self.sample_rate),
+            str(getattr(reg, "target_bpm", None)),
+            str(getattr(reg, "min_rate", None)),
+            str(getattr(reg, "max_rate", None)),
+            str(getattr(reg, "crossfade_ms", None)),
+            str(getattr(reg, "hop_length", None)),
+        ])
+        digest = hashlib.sha256(key_str.encode("utf-8")).hexdigest()[:16]
+        stem_name = Path(track_rel_path).stem
+        return self.cache_dir / f"{stem_name}_{digest}.pt"
+
+    def _load_regularized_stem(self, track_info: dict) -> torch.Tensor:
+        """Load a stem from disk, regularize full length if enabled, and cache to disk."""
+        rel_track = track_info["track"]
+        cache_path = self._stem_cache_path(rel_track)
+
+        if self.regularizer is not None and cache_path.exists():
+            return torch.load(cache_path, map_location="cpu")
+
+        raw_audio, _ = sf.read(
+            self.root_path / rel_track,
+            always_2d=True,
+        )
+        stem_tensor = torch.tensor(raw_audio.T, dtype=torch.float32)
+
+        if self.regularizer is not None:
+            stem_tensor, _ = self.regularizer.regularize(
+                stem_tensor, sample_rate=self.sample_rate
+            )
+            stem_tensor = stem_tensor.detach().cpu().to(torch.float32)
+            tmp_path = cache_path.with_suffix(f".pt.tmp.{os.getpid()}")
+            torch.save(stem_tensor, tmp_path)
+            os.replace(tmp_path, cache_path)
+
+        return stem_tensor
+
     def __getitem__(self, idx):
         track_idx = idx // self.samples_per_track
         target_name = self.target_tracks[track_idx]
@@ -182,15 +232,11 @@ class RebalanceMusicDataset(data.Dataset):
             else:
                 accompaniment_tracks.append(source)
 
-        # 1. Load full target track
-        target_raw, _ = sf.read(
-            self.root_path / target_track["track"],
-            always_2d=True,
-        )
-        target_full = torch.tensor(target_raw.T, dtype=torch.float32)
+        # 1. Load (or cache-load) full regularized target stem & apply augmentations
+        target_full = self._load_regularized_stem(target_track)
         target_full = self.source_augmentations(target_full)
 
-        # 2. Select and load full accompaniment tracks
+        # 2. Select accompaniment tracks
         if self.random_track_mix:
             num_accomp = np.random.randint(self.min_src, self.max_src + 1)
             accompaniment_instruments = np.random.choice(
@@ -209,14 +255,11 @@ class RebalanceMusicDataset(data.Dataset):
                     if accomp_instrument in item["instrument"]:
                         accompaniment_tracks.append(item)
 
+        # 3. Load (or cache-load) full regularized accompaniment stems & sum
         accomp_full = torch.zeros_like(target_full)
         for accomp_track in accompaniment_tracks:
             try:
-                accomp_raw, _ = sf.read(
-                    self.root_path / accomp_track["track"],
-                    always_2d=True,
-                )
-                accomp_tensor = torch.tensor(accomp_raw.T, dtype=torch.float32)
+                accomp_tensor = self._load_regularized_stem(accomp_track)
                 accomp_tensor = self.source_augmentations(accomp_tensor)
                 accomp_tensor = _match_time_length(accomp_tensor, target_full.shape[-1])
                 accomp_full = accomp_full + accomp_tensor
@@ -224,34 +267,15 @@ class RebalanceMusicDataset(data.Dataset):
                 print(accomp_track, flush=True)
                 print(err, flush=True)
 
-        # 3. Regularize full mix first, then align full target & accompaniment stems
         mix_full = target_full + accomp_full
-        if self.regularizer is not None:
-            reg_mix_full, mix_map = self.regularizer.regularize(
-                mix_full, sample_rate=self.sample_rate
-            )
-            reg_target_full, _ = self.regularizer.regularize(
-                target_full, sample_rate=self.sample_rate, rhythm_map=mix_map
-            )
-            reg_accomp_full, _ = self.regularizer.regularize(
-                accomp_full, sample_rate=self.sample_rate, rhythm_map=mix_map
-            )
 
-            full_len = reg_mix_full.shape[-1]
-            reg_target_full = _match_time_length(reg_target_full, full_len)
-            reg_accomp_full = _match_time_length(reg_accomp_full, full_len)
-        else:
-            reg_mix_full = mix_full
-            reg_target_full = target_full
-            reg_accomp_full = accomp_full
-            full_len = reg_mix_full.shape[-1]
-
-        # 4. Slice segment AFTER regularization
+        # 4. Slice segment after regularization
         if self.segment_length is None:
-            audio_mix = reg_mix_full
-            reg_target = reg_target_full
-            reg_accomp = reg_accomp_full
+            audio_mix = mix_full
+            reg_target = target_full
+            reg_accomp = accomp_full
         else:
+            full_len = mix_full.shape[-1]
             reg_duration = full_len / float(self.sample_rate)
             win_len = int(round(self.segment_length * self.sample_rate))
             max_start_sec = max(0.0, reg_duration - self.segment_length)
@@ -264,9 +288,9 @@ class RebalanceMusicDataset(data.Dataset):
             start_sample = int(round(start_sec * self.sample_rate))
             stop_sample = start_sample + win_len
 
-            audio_mix = _match_time_length(reg_mix_full[..., start_sample:stop_sample], win_len)
-            reg_target = _match_time_length(reg_target_full[..., start_sample:stop_sample], win_len)
-            reg_accomp = _match_time_length(reg_accomp_full[..., start_sample:stop_sample], win_len)
+            audio_mix = _match_time_length(mix_full[..., start_sample:stop_sample], win_len)
+            reg_target = _match_time_length(target_full[..., start_sample:stop_sample], win_len)
+            reg_accomp = _match_time_length(accomp_full[..., start_sample:stop_sample], win_len)
 
         audio_sources = torch.stack([reg_target, reg_accomp], dim=0)
         return audio_mix, audio_sources
