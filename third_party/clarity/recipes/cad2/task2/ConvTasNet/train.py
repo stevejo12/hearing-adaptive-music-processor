@@ -70,6 +70,7 @@ def main(conf):
         "sample_rate": conf["data"]["sample_rate"],
         "target": conf["data"]["target"],
         "regularizer": regularizer,
+        "cache_dir":Path("/content/cadenza_data/cad2/task2/rhyreg_cache"),
     }
     
     train_set = RebalanceMusicDataset(
