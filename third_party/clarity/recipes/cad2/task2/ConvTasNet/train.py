@@ -176,6 +176,7 @@ def main(conf):
         devices="auto",
         gradient_clip_val=5.0,
         accumulate_grad_batches=conf["training"]["aggregate"],
+        precision="16-mixed",
     )
     trainer.fit(system, ckpt_path=conf["main_args"].get("ckpt_path"))
 
