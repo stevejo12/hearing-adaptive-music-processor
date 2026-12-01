@@ -71,7 +71,7 @@ class RhythmRegularizer(torch.nn.Module):
     """
     def __init__(
             self,
-            target_bpm: float = 120.0,
+            target_bpm: float = 360.0,
             min_rate: float = 0.5,
             max_rate: float = 2.0,
             crossfade_ms: float = 10.0,
