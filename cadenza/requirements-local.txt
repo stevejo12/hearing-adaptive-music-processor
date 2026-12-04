@@ -1,0 +1,18 @@
+asteroid==0.7.0
+hydra-core==1.3.8
+librosa==0.11.0
+museval==0.4.1
+numpy==2.4.6
+omegaconf==2.3.1
+psutil==7.2.2
+pyflac==3.0.0
+pyrubberband==0.4.0
+pytorch-lightning==2.6.6
+pyyaml==6.0.4
+scipy==1.17.1
+setuptools==80.10.2   # asteroid's old torchmetrics needs pkg_resources
+soundfile==0.14.0
+torch==2.15.0
+torchaudio==2.11.1
+torchmetrics==0.11.4
+tqdm==4.70.1
