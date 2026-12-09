@@ -23,7 +23,7 @@ EXP_BASE = "exp1_segment_3s_rhyreg"  # same names as notebook 07, so Colab and l
 
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--target", required=True, choices=["Bassoon", "Clarinet", "Flute", "Oboe", "Sax"])
+    p.add_argument("--target", required=True, choices=["Bassoon", "Clarinet", "Flute", "Oboe", "Sax", "Cello", "Viola", "Violin"])
     p.add_argument("--drive-dir", type=Path, help="Shared 'Cadenza Challenge' folder (auto-detected if possible)")
     p.add_argument("--data-root", type=Path, default=Path.home() / "cadenza_local", help="Where the prepared audio lives")
     p.add_argument("--zenodo-dir", type=Path, help="Folder with the 4 dataset archives (only needed the first time)")
